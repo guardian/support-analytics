@@ -18,6 +18,9 @@ export interface TestSample {
 
 export type DocumentWriteRequest = { PutRequest: { Item: TestSample } };
 
+export const sampleKey = (channel: string, testName: string): string =>
+	channel + '_' + testName;
+
 export function buildWriteRequest(
 	rows: VariantQueryRow[],
 	testName: string,
@@ -45,7 +48,7 @@ function buildDynamoRecord(
 	}));
 
 	return {
-		testName: channel + '_' + testName,
+		testName: sampleKey(channel, testName),
 		variants,
 		timestamp: startTimestamp,
 	};

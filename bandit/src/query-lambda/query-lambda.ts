@@ -14,10 +14,9 @@ import {
 	getDataForBanditTest,
 	getTotalComponentViewsForChannels,
 } from './bigquery';
-import { buildWriteRequest, write } from './dynamo';
+import { buildWriteRequest, sampleKey, write } from './dynamo';
 import { getSSMParam } from './ssm';
 
-const stage = process.env.STAGE;
 const docClient = DynamoDBDocumentClient.from(new DynamoDB({ region }));
 
 export interface QueryLambdaInput {
@@ -64,9 +63,26 @@ const getTotalVariantViews = (testsData: BigQueryResult[]): number => {
 };
 
 export async function run(input: QueryLambdaInput): Promise<void> {
+	const stage = process.env.STAGE;
 	if (stage !== 'CODE' && stage !== 'PROD') {
 		return Promise.reject(Error(`Invalid stage: ${stage ?? ''}`));
 	}
+
+	const configs = new Map<string, BanditTestConfig>();
+	for (const config of input.tests.flatMap(getTestConfigs)) {
+		const { name, channel } = config;
+		if (typeof name !== 'string' || !name.trim()) {
+			console.error('Skipping invalid bandit test name', channel);
+			continue;
+		}
+		const key = sampleKey(channel, name);
+		if (Buffer.byteLength(key) > 2048) {
+			console.error('Skipping oversized bandit partition key', channel);
+			continue;
+		}
+		configs.set(key, config);
+	}
+	const banditTestConfigs = Array.from(configs.values());
 
 	const ssmPath = `/bandit-testing/${stage}/gcp-wif-credentials-config`;
 	const date =
@@ -83,10 +99,6 @@ export async function run(input: QueryLambdaInput): Promise<void> {
 	const end = addHours(start, 1);
 	const client = await getSSMParam(ssmPath).then(buildAuthClient);
 
-	const banditTestConfigs: BanditTestConfig[] = input.tests.flatMap((test) =>
-		getTestConfigs(test),
-	);
-
 	// Fetch product catalog and generate pricing CASE statement
 	console.log('Fetching product catalog...');
 	const catalogService = createProductCatalogService(stage);
@@ -94,7 +106,7 @@ export async function run(input: QueryLambdaInput): Promise<void> {
 	const pricingCaseStatement = buildPricingCaseStatement(catalogService);
 	console.log('Product catalog fetched successfully');
 
-	const resultsFromBigQuery: BigQueryResult[] = await Promise.all(
+	const results = await Promise.allSettled(
 		banditTestConfigs.map((test) =>
 			getDataForBanditTest(
 				client,
@@ -106,6 +118,21 @@ export async function run(input: QueryLambdaInput): Promise<void> {
 			),
 		),
 	);
+
+	const resultsFromBigQuery = results.flatMap((result, index) => {
+		if (result.status === 'fulfilled') {
+			return [result.value];
+		}
+		console.error(
+			'Bandit query failed',
+			banditTestConfigs[index],
+			result.reason,
+		);
+		return [];
+	});
+	if (results.length && !resultsFromBigQuery.length) {
+		throw new Error('All bandit queries failed');
+	}
 
 	const writeRequests = resultsFromBigQuery.map(
 		({ testName, channel, rows }) => {
@@ -121,7 +148,7 @@ export async function run(input: QueryLambdaInput): Promise<void> {
 
 	const totalVariantViews = getTotalVariantViews(resultsFromBigQuery);
 
-	if (banditTestConfigs.length > 0 && totalVariantViews === 0) {
+	if (resultsFromBigQuery.length > 0 && totalVariantViews === 0) {
 		/**
 		 * None of the bandit tests have any impressions for the queried window.
 		 * This can happen if other tests have been given higher priority.
@@ -131,7 +158,7 @@ export async function run(input: QueryLambdaInput): Promise<void> {
 			'Total variant views was 0, checking for upstream data issue...',
 		);
 		const channels = new Set(
-			banditTestConfigs.map((config) => config.channel),
+			resultsFromBigQuery.map((result) => result.channel),
 		);
 		const totalViewsForChannels = await getTotalComponentViewsForChannels(
 			client,
