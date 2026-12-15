@@ -59,7 +59,7 @@ jobs:
           pnpm synth
 
       - name: bandit riff-raff
-        uses: guardian/actions-riff-raff@v4.3.7
+        uses: guardian/actions-riff-raff@v4.3.8
         with:
           app: bandit
           roleArn: ${{ secrets.GU_RIFF_RAFF_ROLE_ARN }}
