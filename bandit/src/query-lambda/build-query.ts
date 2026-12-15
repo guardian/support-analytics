@@ -50,7 +50,6 @@ const buildAcquisitionsCte = (
 	stage: 'CODE' | 'PROD',
 	startTimestamp: string,
 	endTimestamp: string,
-	testName: string,
 	pricingCaseStatement: string,
 	componentTypeFilter?: string,
 ): string => {
@@ -70,7 +69,7 @@ acquisitions AS (
     FROM datatech-platform-${stage.toLowerCase()}.datalake.fact_acquisition_event AS acq
     CROSS JOIN UNNEST(ab_tests) AS ab
     WHERE event_timestamp >= timestamp '${startTimestamp}' AND event_timestamp <  timestamp '${endTimestamp}'${componentTypeClause}
-    AND name = '${testName}'
+    AND ab.name = @testName
 ),`;
 };
 
@@ -113,8 +112,6 @@ acquisitions_agg AS (
 const buildLandingPageViewsCte = (
 	stage: 'CODE' | 'PROD',
 	start: Date,
-	channel: string,
-	testName: string,
 ): string => `
 views AS (
   SELECT
@@ -127,7 +124,7 @@ views AS (
   WHERE received_date >= DATE_SUB('${format(start, 'yyyy-MM-dd')}', INTERVAL 1 DAY) AND received_date <= '${format(start, 'yyyy-MM-dd')}'
   AND host = 'support.theguardian.com'
   AND path LIKE '%/contribute'
-  AND ab.ab_test_name = '${testName}'
+  AND ab.ab_test_name = @testName
   GROUP BY 1,2
 )`;
 
@@ -137,7 +134,6 @@ const buildComponentViewsCte = (
 	startTimestamp: string,
 	endTimestamp: string,
 	componentType: string,
-	testName: string,
 ): string => `
 views AS (
   SELECT
@@ -151,7 +147,7 @@ views AS (
   AND ce.event_timestamp >= '${startTimestamp}' AND ce.event_timestamp < '${endTimestamp}'
   AND ce.event_action = "VIEW"
   AND ce.component_type =  "${componentType}"
-  AND ce.ab_test_name = '${testName}'
+  AND ce.ab_test_name = @testName
   GROUP BY 1,2
 )`;
 
@@ -167,7 +163,6 @@ FROM views
 LEFT JOIN acquisitions_agg USING (test_name, variant_name)`;
 
 const buildLandingPageTestQuery = (
-	test: BanditTestConfig,
 	stage: 'CODE' | 'PROD',
 	start: Date,
 	end: Date,
@@ -181,17 +176,16 @@ const buildLandingPageTestQuery = (
 			stage,
 			startTimestamp,
 			endTimestamp,
-			test.name,
 			pricingCaseStatement,
 		) +
 		buildAvAndAggCtes() +
-		buildLandingPageViewsCte(stage, start, test.channel, test.name) +
+		buildLandingPageViewsCte(stage, start) +
 		buildFinalSelect()
 	);
 };
 
 const buildComponentTestQuery = (
-	test: BanditTestConfig,
+	channel: string,
 	stage: 'CODE' | 'PROD',
 	start: Date,
 	end: Date,
@@ -199,14 +193,13 @@ const buildComponentTestQuery = (
 ): string => {
 	const { startTimestamp, endTimestamp } = formatTimestamps(start, end);
 	const date = subDays(start, 1); //This table is updated daily but has a lag of 1 day
-	const componentType = getComponentType(test.channel);
+	const componentType = getComponentType(channel);
 	return (
 		buildExchangeRatesCtes(stage, date) +
 		buildAcquisitionsCte(
 			stage,
 			startTimestamp,
 			endTimestamp,
-			test.name,
 			pricingCaseStatement,
 			componentType,
 		) +
@@ -217,29 +210,22 @@ const buildComponentTestQuery = (
 			startTimestamp,
 			endTimestamp,
 			componentType,
-			test.name,
 		) +
 		buildFinalSelect()
 	);
 };
 
 export const buildTestSpecificQuery = (
-	test: BanditTestConfig,
+	{ channel }: BanditTestConfig,
 	stage: 'CODE' | 'PROD',
 	start: Date,
 	end: Date,
 	pricingCaseStatement: string,
 ): string =>
-	test.channel === 'SupportLandingPage'
-		? buildLandingPageTestQuery(
-				test,
-				stage,
-				start,
-				end,
-				pricingCaseStatement,
-			)
+	channel === 'SupportLandingPage'
+		? buildLandingPageTestQuery(stage, start, end, pricingCaseStatement)
 		: buildComponentTestQuery(
-				test,
+				channel,
 				stage,
 				start,
 				end,

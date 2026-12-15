@@ -90,7 +90,7 @@ export const getDataForBanditTest = async (
 		pricingCaseStatement,
 	);
 	console.log('Running test specific query: ', query);
-	const bigQueryRows = await bigquery.query({ query });
+	const bigQueryRows = await bigquery.query({ query, params: { testName } });
 	const rows = parseVariantQueryRows(bigQueryRows);
 
 	return { testName, channel, rows };
