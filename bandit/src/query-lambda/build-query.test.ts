@@ -52,7 +52,8 @@ describe('build-query functions', () => {
 				mockPricingCaseStatement,
 			);
 
-			expect(query).toContain('TestName');
+			expect(query).not.toContain('TestName');
+			expect(query).toContain('AND ab.name = @testName');
 			expect(query).toContain('ACQUISITIONS_EPIC');
 			expect(query).toContain('datatech-platform-prod');
 			expect(query).toContain('2023-01-01 00:00:00.000');
